@@ -13,4 +13,20 @@ final class Files
     {
         return Native::request('files', 'pick', compact('mimeType'));
     }
+
+    /** Open a user-selected document for bounded, sequential reads on Android. */
+    public static function open(string $mimeType = '*/*'): NativeRequest
+    {
+        return Native::request('files', 'open', compact('mimeType'));
+    }
+
+    public static function read(string $id): NativeRequest
+    {
+        return Native::request('files', 'read', compact('id'));
+    }
+
+    public static function close(string $id): NativeRequest
+    {
+        return Native::request('files', 'close', compact('id'));
+    }
 }

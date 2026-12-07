@@ -3,11 +3,16 @@ package dev.surfacephp.plugins.files;
 import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 import dev.surfacephp.app.SurfacePlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 import org.json.JSONException;
@@ -17,6 +22,10 @@ public final class Files implements SurfacePlugin {
     private static final int MAX_BYTES = 1024 * 1024;
     private Consumer<JSONObject> pending;
     private ContentResolver resolver;
+    private boolean streaming;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private InputStream stream;
+    private String streamId;
 
     private static JSONObject success(Object value) {
         try {
@@ -36,7 +45,11 @@ public final class Files implements SurfacePlugin {
 
     @Override
     public void call(Activity activity, String operation, JSONObject payload, Consumer<JSONObject> complete) {
-        if (!operation.equals("pick")) {
+        if (operation.equals("read") || operation.equals("close")) {
+            worker.execute(() -> streamOperation(operation, payload, complete));
+            return;
+        }
+        if (!operation.equals("pick") && !operation.equals("open")) {
             complete.accept(error("Unknown operation"));
             return;
         }
@@ -54,6 +67,7 @@ public final class Files implements SurfacePlugin {
             .setType((String) mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         pending = complete;
+        streaming = operation.equals("open");
         resolver = activity.getContentResolver();
         try {
             activity.startActivityForResult(intent, REQUEST_CODE);
@@ -69,6 +83,7 @@ public final class Files implements SurfacePlugin {
         if (requestCode != REQUEST_CODE || pending == null) return;
         Consumer<JSONObject> complete = pending;
         ContentResolver content = resolver;
+        boolean openStream = streaming;
         pending = null;
         resolver = null;
         if (resultCode == Activity.RESULT_CANCELED) {
@@ -80,7 +95,11 @@ public final class Files implements SurfacePlugin {
             complete.accept(error("No readable document returned"));
             return;
         }
-        new Thread(() -> {
+        worker.execute(() -> {
+            if (openStream) {
+                openDocument(content, uri, complete);
+                return;
+            }
             try (InputStream input = content.openInputStream(uri);
                  ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                 if (input == null) throw new IllegalStateException();
@@ -101,6 +120,67 @@ public final class Files implements SurfacePlugin {
             } catch (Exception failure) {
                 complete.accept(error("Cannot read selected document"));
             }
-        }, "surface-document-read").start();
+        });
+    }
+
+    private void openDocument(ContentResolver content, Uri uri, Consumer<JSONObject> complete) {
+        try {
+            closeStream();
+            String name = null;
+            Long size = null;
+            try (Cursor cursor = content.query(uri, new String[]{
+                    OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    int sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE);
+                    if (nameColumn >= 0) name = cursor.getString(nameColumn);
+                    if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) size = cursor.getLong(sizeColumn);
+                }
+            }
+            stream = content.openInputStream(uri);
+            if (stream == null) throw new IllegalStateException();
+            streamId = UUID.randomUUID().toString();
+            String mimeType = content.getType(uri);
+            complete.accept(success(new JSONObject()
+                .put("id", streamId)
+                .put("name", name == null ? JSONObject.NULL : name)
+                .put("size", size == null ? JSONObject.NULL : size)
+                .put("mimeType", mimeType == null ? JSONObject.NULL : mimeType)));
+        } catch (Exception failure) {
+            closeStream();
+            complete.accept(error("Cannot open selected document"));
+        }
+    }
+
+    private void streamOperation(String operation, JSONObject payload, Consumer<JSONObject> complete) {
+        if (stream == null || !streamId.equals(payload.optString("id"))) {
+            complete.accept(error("Document stream is closed or unknown"));
+            return;
+        }
+        if (operation.equals("close")) {
+            closeStream();
+            complete.accept(success(true));
+            return;
+        }
+        try {
+            byte[] buffer = new byte[64 * 1024];
+            int count = stream.read(buffer);
+            complete.accept(success(new JSONObject()
+                .put("base64", count < 0 ? "" : Base64.encodeToString(buffer, 0, count, Base64.NO_WRAP))
+                .put("eof", count < 0)));
+        } catch (Exception failure) {
+            closeStream();
+            complete.accept(error("Cannot read document stream"));
+        }
+    }
+
+    private void closeStream() {
+        if (stream != null) {
+            try {
+                stream.close();
+            } catch (Exception ignored) {}
+        }
+        stream = null;
+        streamId = null;
     }
 }
