@@ -5,6 +5,10 @@
 <p align="center"><strong>Pick a document or read a large file one chunk at a time.</strong></p>
 
 <p align="center">
+  <a href="https://packagist.org/packages/surfacephp/files"><img alt="Packagist downloads" src="https://img.shields.io/packagist/dt/surfacephp/files?style=flat-square&amp;logo=packagist"></a>
+</p>
+
+<p align="center">
   <a href="#installation">Installation</a> ·
   <a href="#usage">Usage</a> ·
   <a href="src/Files.php">PHP API</a> ·
